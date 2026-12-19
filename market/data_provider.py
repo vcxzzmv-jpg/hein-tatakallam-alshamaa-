@@ -85,4 +85,3 @@ def get_market_data(symbol, timeframe="يومي"):
 
     except Exception as error:
         return None, f"تعذر جلب البيانات: {str(error)}"
-get_market_data(symbol, timeframe="يومي")
