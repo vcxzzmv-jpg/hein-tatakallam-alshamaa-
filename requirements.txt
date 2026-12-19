@@ -1,0 +1,8 @@
+streamlit
+pandas
+numpy
+plotly
+yfinance
+ta
+scipy
+streamlit-autorefresh
