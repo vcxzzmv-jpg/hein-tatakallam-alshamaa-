@@ -1,11 +1,24 @@
-import streamlit as st
+import json
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
+import streamlit as st
 
 st.set_page_config(
     page_title="حين تتكلم الشمعة",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
+
+DATA_DIR = Path("candle_brain_data")
+DATA_DIR.mkdir(exist_ok=True)
+WEIGHTS_FILE = DATA_DIR / "weights.json"
+PREV_WEIGHTS_FILE = DATA_DIR / "prev_weights.json"
+SIGNALS_FILE = DATA_DIR / "signals_log.csv"
+FAVORITES_FILE = DATA_DIR / "favorites.json"
 
 ALL_FRAMES = [
     "1 دقيقة",
@@ -20,25 +33,242 @@ ALL_FRAMES = [
     "الشهري",
 ]
 
-# استبدل القيم التجريبية بناتج دوال التحليل الفعلية لكل فريم
-FRAME_DATA = {
-    "1 دقيقة": ("عرضي", 52, "side"),
-    "5 دقائق": ("هبوط", 28, "down"),
-    "10 دقائق": ("عرضي", 50, "side"),
-    "15 دقيقة": ("صعود خفيف", 61, "up"),
-    "30 دقيقة": ("صعود", 68, "up"),
-    "ساعة": ("صعود قوي", 92, "up"),
-    "4 ساعات": ("صعود قوي", 93, "up"),
-    "اليومي": ("صعود قوي", 92, "up"),
-    "الأسبوعي": ("صعود قوي", 94, "up"),
-    "الشهري": ("صعود قوي", 96, "up"),
+FRAME_RULES = {
+    "1 دقيقة": "1min",
+    "5 دقائق": "5min",
+    "10 دقائق": "10min",
+    "15 دقيقة": "15min",
+    "30 دقيقة": "30min",
+    "ساعة": "1h",
+    "4 ساعات": "4h",
+    "اليومي": "1D",
+    "الأسبوعي": "1W",
+    "الشهري": "1ME",
 }
 
-DIR_STYLE = {
-    "up": ("▲", "#22c55e"),
-    "down": ("▼", "#ef4444"),
-    "side": ("◄►", "#facc15"),
+DEFAULT_WEIGHTS = {
+    "trend": 0.30,
+    "liquidity": 0.22,
+    "supply_demand": 0.18,
+    "mtf_alignment": 0.20,
+    "risk_reward": 0.10,
 }
+
+METRIC_LABELS = {
+    "trend": "قوة الاتجاه",
+    "liquidity": "السيولة",
+    "supply_demand": "العرض والطلب",
+    "mtf_alignment": "توافق الفريمات",
+    "risk_reward": "الفرصة والمخاطرة",
+}
+
+
+def load_json(path: Path, fallback):
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return fallback
+    return fallback
+
+
+def save_json(path: Path, payload) -> None:
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def load_signals() -> pd.DataFrame:
+    cols = [
+        "timestamp",
+        "frame",
+        "score",
+        "direction",
+        "trend",
+        "liquidity",
+        "supply_demand",
+        "mtf_alignment",
+        "risk_reward",
+        "net_return",
+    ]
+    if SIGNALS_FILE.exists():
+        try:
+            data = pd.read_csv(SIGNALS_FILE)
+            if set(cols).issubset(data.columns):
+                return data
+        except Exception:
+            pass
+    return pd.DataFrame(columns=cols)
+
+
+def append_signal(row: dict) -> None:
+    data = load_signals()
+    data = pd.concat([data, pd.DataFrame([row])], ignore_index=True)
+    data.to_csv(SIGNALS_FILE, index=False)
+
+
+def classify_direction(pct: float, bull_cut: float = 60.0, bear_cut: float = 40.0) -> tuple[str, str, str, str]:
+    if pct >= bull_cut:
+        return "up", "▲", "#22c55e", "صاعد"
+    if pct <= bear_cut:
+        return "down", "▼", "#ef4444", "هابط"
+    return "side", "◄►", "#facc15", "عرضي"
+
+
+def resample_candles(df_base: pd.DataFrame, rule: str) -> pd.DataFrame:
+    work = df_base.copy()
+    work["time"] = pd.to_datetime(work["time"])
+    work = work.set_index("time").sort_index()
+    agg = {
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+    }
+    if "volume" in work.columns:
+        agg["volume"] = "sum"
+    return work.resample(rule).agg(agg).dropna(subset=["open", "close"]).reset_index()
+
+
+@st.cache_data(ttl=120)
+def generate_base_5m(seed: int = 42, bars: int = 900) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    times = pd.date_range(end=datetime.now().replace(second=0, microsecond=0), periods=bars, freq="5min")
+    steps = rng.normal(loc=0.015, scale=0.14, size=bars)
+    close = 30.0 + np.cumsum(steps)
+    open_ = np.roll(close, 1)
+    open_[0] = close[0] - 0.04
+    spread = rng.uniform(0.03, 0.16, size=bars)
+    high = np.maximum(open_, close) + spread
+    low = np.minimum(open_, close) - spread
+    volume = rng.integers(1200, 18000, size=bars)
+    return pd.DataFrame(
+        {
+            "time": times,
+            "open": np.round(open_, 3),
+            "high": np.round(high, 3),
+            "low": np.round(low, 3),
+            "close": np.round(close, 3),
+            "volume": volume,
+        }
+    )
+
+
+def get_frame_candles(frame_name: str, base_5m: pd.DataFrame) -> pd.DataFrame:
+    if frame_name == "5 دقائق":
+        return base_5m.tail(70).reset_index(drop=True)
+    if frame_name == "10 دقائق":
+        return resample_candles(base_5m, "10min").tail(70).reset_index(drop=True)
+    if frame_name == "1 دقيقة":
+        out = base_5m.tail(70).copy().reset_index(drop=True)
+        out["time"] = pd.date_range(end=out["time"].iloc[-1], periods=len(out), freq="1min")
+        return out
+    rule = FRAME_RULES[frame_name]
+    resampled = resample_candles(base_5m, rule)
+    if len(resampled) < 25:
+        out = base_5m.tail(70).copy().reset_index(drop=True)
+        out["time"] = pd.date_range(end=out["time"].iloc[-1], periods=len(out), freq=rule)
+        return out
+    return resampled.tail(70).reset_index(drop=True)
+
+
+def evaluate_candles(candles: pd.DataFrame, weights: dict[str, float]) -> dict:
+    close = candles["close"].astype(float)
+    vol = candles["volume"].astype(float) if "volume" in candles.columns else pd.Series(np.ones(len(candles)))
+    ema_fast = close.ewm(span=8, adjust=False).mean().iloc[-1]
+    ema_slow = close.ewm(span=21, adjust=False).mean().iloc[-1]
+    trend_raw = 50.0 + ((ema_fast - ema_slow) / max(ema_slow, 1e-6)) * 3200.0
+    trend = float(np.clip(trend_raw, 5, 98))
+
+    recent_vol = vol.tail(8).mean()
+    avg_vol = max(vol.mean(), 1e-6)
+    signed_move = 1.0 if close.iloc[-1] >= close.iloc[-6] else -1.0
+    liquidity = float(np.clip(50.0 + signed_move * ((recent_vol / avg_vol) * 28.0), 5, 98))
+
+    hi = candles["high"].tail(30).max()
+    lo = candles["low"].tail(30).min()
+    pos = (close.iloc[-1] - lo) / max(hi - lo, 1e-6)
+    supply_demand = float(np.clip(pos * 100.0, 5, 98))
+
+    up_ratio = (close.diff().tail(14) > 0).mean() * 100.0
+    mtf_alignment = float(np.clip(up_ratio, 5, 98))
+
+    volatility = (candles["high"] - candles["low"]).tail(14).mean() / max(close.iloc[-1], 1e-6)
+    risk_reward = float(np.clip(100.0 - volatility * 4200.0, 5, 98))
+
+    metrics = {
+        "trend": round(trend),
+        "liquidity": round(liquidity),
+        "supply_demand": round(supply_demand),
+        "mtf_alignment": round(mtf_alignment),
+        "risk_reward": round(risk_reward),
+    }
+    score = round(sum(metrics[k] * weights[k] for k in weights))
+    d_key, arrow, color, state_word = classify_direction(score)
+    if score >= 75:
+        state_word = "صعود قوي"
+    elif score <= 28:
+        state_word = "هبوط قوي"
+
+    return {
+        "score": score,
+        "dir": d_key,
+        "arrow": arrow,
+        "color": color,
+        "state": state_word,
+        "metrics": metrics,
+    }
+
+
+def propose_weight_update(
+    history_df: pd.DataFrame,
+    current_weights: dict[str, float],
+    max_step: float = 0.05,
+    min_samples: int = 20,
+) -> dict:
+    if len(history_df) < min_samples:
+        return {
+            "ready": False,
+            "reason": f"يلزم {min_samples} إشارة مسجلة على الأقل (المتوفر: {len(history_df)})",
+            "proposed": current_weights,
+        }
+
+    split = int(len(history_df) * 0.7)
+    train_df = history_df.iloc[:split]
+    test_df = history_df.iloc[split:]
+    wins = train_df[train_df["net_return"] > 0]
+    losses = train_df[train_df["net_return"] <= 0]
+    if wins.empty or losses.empty:
+        return {
+            "ready": False,
+            "reason": "يلزم وجود نتائج موجبة وسالبة معًا للمقارنة",
+            "proposed": current_weights,
+        }
+
+    raw = {}
+    for k, w in current_weights.items():
+        edge = (wins[k].mean() - losses[k].mean()) / 100.0
+        step = max(-max_step, min(max_step, edge * 0.15))
+        raw[k] = max(0.05, w + step)
+
+    total = sum(raw.values())
+    proposed = {k: round(v / total, 4) for k, v in raw.items()}
+
+    def hit_rate(frame: pd.DataFrame, w_map: dict[str, float]) -> float:
+        s = sum(frame[k] * w_map[k] for k in w_map)
+        picked = frame[s >= 60]
+        if picked.empty:
+            return 0.0
+        return round(float((picked["net_return"] > 0).mean() * 100), 1)
+
+    old_rate = hit_rate(test_df, current_weights)
+    new_rate = hit_rate(test_df, proposed)
+    return {
+        "ready": new_rate > old_rate,
+        "old_rate": old_rate,
+        "new_rate": new_rate,
+        "proposed": proposed,
+        "reason": "الأوزان الجديدة تفوّقت في الاختبار الأمامي" if new_rate > old_rate else "الأوزان الحالية ما زالت أفضل في الاختبار الأمامي",
+    }
+
 
 if "page" not in st.session_state:
     st.session_state.page = "الشارت"
@@ -46,29 +276,20 @@ if "slots" not in st.session_state:
     st.session_state.slots = ["5 دقائق", "10 دقائق", "15 دقيقة", "30 دقيقة"]
 if "active_frame" not in st.session_state:
     st.session_state.active_frame = "5 دقائق"
+if "chart_height" not in st.session_state:
+    st.session_state.chart_height = 340
+if "table_scale" not in st.session_state:
+    st.session_state.table_scale = 1.0
+if "weights" not in st.session_state:
+    st.session_state.weights = load_json(WEIGHTS_FILE, DEFAULT_WEIGHTS)
+if "favorites" not in st.session_state:
+    st.session_state.favorites = load_json(FAVORITES_FILE, ["5 دقائق", "10 دقائق"])
 
-with st.expander("التحكم في التكبير والفريمات الأربعة", expanded=False):
-    c1, c2 = st.columns(2)
-    with c1:
-        chart_height = st.slider("ارتفاع الشارت", min_value=240, max_value=720, value=360, step=20)
-    with c2:
-        table_scale = st.slider("تكبير الجدول والبطاقات", min_value=0.85, max_value=1.35, value=1.0, step=0.05)
+scale = st.session_state.table_scale
 
-    st.caption("اختر الفريم المعروض في كل خانة من الخانات الأربع:")
-    slot_cols = st.columns(4)
-    for i, col in enumerate(slot_cols):
-        with col:
-            st.session_state.slots[i] = st.selectbox(
-                f"خانة {i + 1}",
-                ALL_FRAMES,
-                index=ALL_FRAMES.index(st.session_state.slots[i]),
-                key=f"slot_select_{i}",
-            )
-
-    if st.session_state.active_frame not in st.session_state.slots:
-        st.session_state.active_frame = st.session_state.slots[0]
-
-st.markdown(f"""
+st.markdown(
+    f"""
+<meta name="google" content="notranslate">
 <style>
 [data-testid="stSidebar"], [data-testid="collapsedControl"],
 header, footer, #MainMenu {{
@@ -81,10 +302,10 @@ header, footer, #MainMenu {{
     unicode-bidi: plaintext;
 }}
 .block-container {{
-    padding: 0.6rem 0.65rem 4.8rem 0.65rem;
-    max-width: 1200px;
+    padding: 0.55rem 0.65rem 4.9rem 0.65rem;
+    max-width: 1180px;
 }}
-.clean-header {{
+.app-header {{
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -92,164 +313,10 @@ header, footer, #MainMenu {{
     border-radius: 14px;
     background: linear-gradient(90deg, #07132b, #0d2247);
     border: 1px solid #1e40af;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
 }}
 .score-panel {{
-    background: linear-gradient(180deg, rgba(6, 40, 38, 0.9), rgba(7, 16, 36, 0.95));
+    background: linear-gradient(180deg, rgba(6, 40, 38, 0.90), rgba(7, 16, 36, 0.96));
     border: 1.5px solid #22c55e;
     border-radius: 16px;
-    padding: calc(12px * {table_scale}) calc(14px * {table_scale});
-    box-shadow: 0 0 18px rgba(34, 197, 94, 0.22);
-    text-align: center;
-    font-size: calc(0.9rem * {table_scale});
-}}
-.score-title {{ color: #4ade80; font-size: 1.35em; font-weight: 800; }}
-.score-num {{ color: #facc15; font-size: 1.85em; font-weight: 900; margin: 2px 0 8px 0; }}
-.metric-row {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: calc(6px * {table_scale}) 2px;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-    font-size: 1em;
-}}
-.metric-row:last-child {{ border-bottom: none; }}
-.slots-grid {{
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-    margin-top: 8px;
-}}
-.tf-card {{
-    background: #071126;
-    border: 1px solid #334155;
-    border-radius: 12px;
-    padding: calc(8px * {table_scale}) 6px;
-    text-align: center;
-    font-size: calc(0.8rem * {table_scale});
-}}
-.tf-card.active {{
-    border: 2px solid #facc15;
-    box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
-}}
-.tf-bar {{
-    height: 4px;
-    border-radius: 99px;
-    background: #1e293b;
-    margin-top: 6px;
-    overflow: hidden;
-}}
-.tf-fill {{ height: 100%; border-radius: 99px; }}
-div[data-testid="stHorizontalBlock"]:has(.nav-anchor) {{
-    position: fixed;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    background: #060e20;
-    border-top: 1px solid #1e293b;
-    padding: 0.4rem 0.35rem;
-    z-index: 999;
-    gap: 0.25rem;
-}}
-.stButton > button {{
-    width: 100%;
-    min-height: 44px;
-    border-radius: 11px;
-    font-size: 0.84rem;
-    font-weight: 700;
-}}
-</style>
-""", unsafe_allow_html=True)
-
-st.markdown(f"""
-<div class="clean-header">
-  <span style="color:#facc15;font-weight:800;font-size:1rem;">حين تتكلم الشمعة</span>
-  <span style="border:1px solid #22c55e;border-radius:999px;padding:3px 10px;color:#4ade80;font-size:0.78rem;">
-    {st.session_state.active_frame}
-  </span>
-</div>
-""", unsafe_allow_html=True)
-
-if st.session_state.page == "الشارت":
-    # مرّر df الفعلي الخاص بالفريم النشط (time, open, high, low, close)
-    fig = go.Figure(data=[go.Candlestick(
-        x=df["time"],
-        open=df["open"],
-        high=df["high"],
-        low=df["low"],
-        close=df["close"],
-        increasing_line_color="#22c55e",
-        increasing_fillcolor="#16a34a",
-        decreasing_line_color="#ef4444",
-        decreasing_fillcolor="#dc2626",
-        showlegend=False,
-    )])
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#040a18",
-        plot_bgcolor="#040a18",
-        height=chart_height,
-        margin=dict(l=6, r=6, t=10, b=6),
-        dragmode="zoom",
-        xaxis_rangeslider_visible=False,
-        showlegend=False,
-        yaxis=dict(side="right", gridcolor="rgba(148,163,184,0.10)"),
-        xaxis=dict(gridcolor="rgba(148,163,184,0.06)"),
-    )
-    st.plotly_chart(
-        fig,
-        use_container_width=True,
-        config={"scrollZoom": True, "displayModeBar": True},
-    )
-
-    metrics = [
-        ("قوة الاتجاه", 93, "up"),
-        ("السيولة", 88, "up"),
-        ("العرض والطلب", 50, "side"),
-        ("توافق الفريمات", 95, "up"),
-        ("الفرصة والمخاطرة", 16, "down"),
-    ]
-    rows_html = "".join(
-        f'<div class="metric-row"><span>{label}</span>'
-        f'<b style="color:{DIR_STYLE[d][1]};">{pct}% {DIR_STYLE[d][0]}</b></div>'
-        for label, pct, d in metrics
-    )
-    st.markdown(f"""
-    <div class="score-panel">
-      <div class="score-title">صعود قوي</div>
-      <div class="score-num">92 <span style="font-size:0.55em;color:#e2e8f0;">/ 100</span></div>
-      {rows_html}
-    </div>
-    """, unsafe_allow_html=True)
-
-    cards_html = ""
-    for frame in st.session_state.slots:
-        state, pct, d = FRAME_DATA[frame]
-        arrow, color = DIR_STYLE[d]
-        active_cls = "active" if frame == st.session_state.active_frame else ""
-        cards_html += (
-            f'<div class="tf-card {active_cls}">'
-            f'<div style="color:#cbd5e1;">{frame}</div>'
-            f'<div style="color:{color};font-weight:700;margin:2px 0;">{state}</div>'
-            f'<div style="color:{color};font-weight:800;">{pct}% {arrow}</div>'
-            f'<div class="tf-bar"><div class="tf-fill" style="width:{pct}%;background:{color};"></div></div>'
-            f'</div>'
-        )
-    st.markdown(f'<div class="slots-grid">{cards_html}</div>', unsafe_allow_html=True)
-
-    pick_cols = st.columns(4)
-    for i, (col, frame) in enumerate(zip(pick_cols, st.session_state.slots)):
-        with col:
-            if st.button(f"فتح {frame}", key=f"open_slot_{i}"):
-                st.session_state.active_frame = frame
-                st.rerun()
-
-st.markdown('<div class="nav-anchor"></div>', unsafe_allow_html=True)
-nav_items = ["الرئيسية", "الرادار", "الشارت", "المفضلة", "المزيد"]
-cols = st.columns(len(nav_items))
-for col, label in zip(cols, nav_items):
-    with col:
-        btn_type = "primary" if st.session_state.page == label else "secondary"
-        if st.button(label, key=f"nav_{label}", type=btn_type):
-            st.session_state.page = label
-            st.rerun()
+    padding: calc(12px * {scale}) calc(14px * {scale});
