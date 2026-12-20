@@ -1128,5 +1128,3 @@ st.markdown(
     </div>
     """,
     unsafe_allow_html=True
-)
-يكشف التعارض بين الأدلة
