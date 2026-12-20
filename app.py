@@ -1127,4 +1127,5 @@ st.markdown(
     حين تتكلم الشمعة — التحليل أولًا، وإدارة المخاطر دائمًا
     </div>
     """,
-    unsafe_allow_html=True
+    unsafe_allow_html=True)
+
