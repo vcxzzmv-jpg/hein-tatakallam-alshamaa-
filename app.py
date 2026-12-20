@@ -2,18 +2,11 @@
 # -*- coding: utf-8 -*-
 """
 حين تتكلم الشمعة
-"""    st.write(
-        "يجمع نتائج الاتجاه والزخم والمؤشرات الفنية "
-        "ويكشف التعارض بين الأدلة."
-    )
-        st.caption(
-            "الحساب لا يشمل العمولات أو الانزلاق السعري "
-            "ولا ينفذ أي صفقة."
-        )
+منصة التحليل الفني والعقل المركزي
+"""
+
 import streamlit as st
 import pandas as pd
-import numpy as np
-from datetime import datetime
 
 from engine import analyze_market
 from market.data_provider import get_market_data
@@ -22,6 +15,7 @@ from market.market_scanner import scan_market
 from chart.professional_chart import build_professional_chart
 from core.central_brain import central_analysis
 from alerts.alert_engine import evaluate_alert
+
 from database.storage import (
     add_favorite,
     get_favorites,
@@ -31,6 +25,7 @@ from database.storage import (
     save_trading_plan,
     get_trading_plans
 )
+
 from portfolio.risk_manager import (
     calculate_trade_plan,
     calculate_portfolio_exposure
@@ -48,8 +43,14 @@ st.set_page_config(
     initial_sidebar_state="expanded"
 )
 
+
+# =====================================================
+# التصميم
+# =====================================================
+
 st.markdown("""
 <style>
+
 @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
 
 html, body, [class*="css"] {
@@ -90,6 +91,7 @@ div[data-testid="stMetric"] {
     border-radius: 9px;
     font-weight: bold;
 }
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -115,23 +117,40 @@ def get_name(symbol):
 
 @st.cache_data(ttl=900, show_spinner=False)
 def get_data_cached(symbol, timeframe):
-    return get_market_data(symbol, timeframe)
+    try:
+        return get_market_data(symbol, timeframe)
+    except Exception as error:
+        return None, str(error)
 
 
 def get_analysis(symbol, timeframe):
-    data, error = get_data_cached(symbol, timeframe)
 
-    if error or data is None:
-        return None, None, error
+    try:
+        data, error = get_data_cached(symbol, timeframe)
 
-    result = analyze_market(data)
+        if error:
+            return None, None, str(error)
 
-    if "error" in result:
-        return data, None, result["error"]
+        if data is None or data.empty:
+            return None, None, "لا توجد بيانات متاحة لهذا السهم."
 
-    brain = central_analysis(data)
+        result = analyze_market(data)
 
-    return data, brain, None
+        if not isinstance(result, dict):
+            return data, None, "نتيجة التحليل الفني غير صالحة."
+
+        if result.get("error"):
+            return data, None, result["error"]
+
+        brain = central_analysis(data)
+
+        if not isinstance(brain, dict):
+            return data, None, "تعذر الحصول على نتيجة العقل المركزي."
+
+        return data, brain, None
+
+    except Exception as error:
+        return None, None, f"حدث خطأ أثناء التحليل: {error}"
 
 
 def show_error(error):
@@ -139,6 +158,7 @@ def show_error(error):
 
 
 def show_metrics(result):
+
     c1, c2, c3, c4 = st.columns(4)
 
     c1.metric(
@@ -163,6 +183,11 @@ def show_metrics(result):
 
 
 def show_brain(result):
+
+    if not isinstance(result, dict):
+        st.error("نتيجة التحليل غير متاحة.")
+        return
+
     decision = result.get("decision", "محايد")
 
     if decision == "أخضر":
@@ -180,12 +205,20 @@ def show_brain(result):
     show_metrics(result)
 
     st.subheader("قراءة الاتجاه")
-    st.write(result.get("trend", "غير محسوم"))
+
+    st.write(
+        result.get("trend", "غير محسوم")
+    )
 
     st.subheader("أسباب التحليل")
 
-    for reason in result.get("reasons", []):
-        st.write("•", reason)
+    reasons = result.get("reasons", [])
+
+    if reasons:
+        for reason in reasons:
+            st.write("•", reason)
+    else:
+        st.info("لا توجد أسباب تفصيلية متاحة.")
 
     conflicts = result.get("conflicts", [])
 
@@ -197,12 +230,41 @@ def show_brain(result):
 
 
 def stock_selector(label, key):
+
+    symbols = list(EGX_STOCKS.keys())
+
+    if not symbols:
+        st.error("قائمة الأسهم غير متاحة.")
+        return None
+
     return st.selectbox(
         label,
-        list(EGX_STOCKS.keys()),
+        symbols,
         format_func=lambda x: f"{x} — {EGX_STOCKS[x]}",
         key=key
     )
+
+
+def safe_dataframe(data):
+
+    if data is None:
+        st.info("لا توجد بيانات للعرض.")
+        return
+
+    try:
+        df = pd.DataFrame(data)
+
+        if df.empty:
+            st.info("لا توجد نتائج.")
+        else:
+            st.dataframe(
+                df,
+                use_container_width=True,
+                hide_index=True
+            )
+
+    except Exception as error:
+        st.error(f"تعذر عرض البيانات: {error}")
 
 
 # =====================================================
@@ -211,12 +273,16 @@ def stock_selector(label, key):
 
 st.markdown("""
 <div class="main-title">
+
     <h1>حين تتكلم الشمعة</h1>
+
     <h4>العقل المركزي للتحليل الفني</h4>
+
     <p>
     منصة عربية لتحليل الأسهم ومراقبة الاتجاه والزخم والسيولة
     وإدارة رأس المال والمخاطر.
     </p>
+
 </div>
 """, unsafe_allow_html=True)
 
@@ -260,19 +326,40 @@ if page == "الرئيسية":
 
     st.header("الرئيسية")
 
-    favorites = get_favorites()
+    try:
+        favorites = get_favorites() or []
+        alerts = get_alerts() or []
+
+    except Exception as error:
+        favorites = []
+        alerts = []
+        st.error(f"خطأ في قاعدة البيانات: {error}")
 
     c1, c2, c3 = st.columns(3)
 
-    c1.metric("الأسهم في القائمة الأولية", len(EGX_STOCKS))
-    c2.metric("الأسهم المفضلة", len(favorites))
-    c3.metric("التنبيهات المحفوظة", len(get_alerts()))
+    c1.metric(
+        "الأسهم في القائمة الأولية",
+        len(EGX_STOCKS)
+    )
+
+    c2.metric(
+        "الأسهم المفضلة",
+        len(favorites)
+    )
+
+    c3.metric(
+        "التنبيهات المحفوظة",
+        len(alerts)
+    )
 
     st.divider()
 
     st.subheader("ابدأ تحليل سهم")
 
-    symbol = stock_selector("اختر السهم", "home_symbol")
+    symbol = stock_selector(
+        "اختر السهم",
+        "home_symbol"
+    )
 
     timeframe = st.selectbox(
         "الإطار الزمني",
@@ -282,25 +369,33 @@ if page == "الرئيسية":
 
     if st.button("تحليل السهم الآن", type="primary"):
 
-        with st.spinner("جارٍ تحميل البيانات والتحليل..."):
+        if symbol:
 
-            data, brain, error = get_analysis(
-                symbol,
-                timeframe
-            )
+            with st.spinner("جارٍ تحميل البيانات والتحليل..."):
 
-        if error:
-            show_error(error)
+                data, brain, error = get_analysis(
+                    symbol,
+                    timeframe
+                )
 
-        else:
-            st.session_state["last_symbol"] = symbol
-            st.session_state["last_timeframe"] = timeframe
+            if error:
+                show_error(error)
 
-            show_brain(brain)
+            else:
+
+                st.session_state["last_symbol"] = symbol
+                st.session_state["last_timeframe"] = timeframe
+
+                show_brain(brain)
 
     if st.button("إضافة السهم للمفضلة"):
-        add_favorite(symbol)
-        st.success("تمت إضافة السهم للمفضلة.")
+
+        if symbol:
+            try:
+                add_favorite(symbol)
+                st.success("تمت إضافة السهم للمفضلة.")
+            except Exception as error:
+                st.error(f"تعذرت الإضافة: {error}")
 
 
 # =====================================================
@@ -324,48 +419,58 @@ elif page == "الشارت الاحترافي":
 
     if st.button("تحميل الشارت", type="primary"):
 
-        with st.spinner("جارٍ تحميل الشارت..."):
+        if symbol:
 
-            data, error = get_data_cached(
-                symbol,
-                timeframe
-            )
+            with st.spinner("جارٍ تحميل الشارت..."):
 
-        if error or data is None:
-
-            show_error(error)
-
-        else:
-
-            try:
-
-                fig = build_professional_chart(
-                    data,
+                data, error = get_data_cached(
                     symbol,
                     timeframe
                 )
 
-                st.plotly_chart(
-                    fig,
-                    use_container_width=True,
-                    config={
-                        "scrollZoom": True,
-                        "displaylogo": False,
-                        "responsive": True
-                    }
-                )
+            if error or data is None:
 
-                st.caption(
-                    "يمكنك التكبير والتحريك واستعراض بيانات الشموع."
-                )
+                show_error(error)
 
-                brain = central_analysis(data)
+            else:
 
-                st.subheader("قراءة الشارت")
-                show_brain(brain)
+                try:
 
-            except Exception as error:
-                st.error(f"خطأ في إنشاء الشارت: {error}")
+                    if data.empty:
+                        st.warning("البيانات التاريخية فارغة.")
+
+                    else:
+
+                        fig = build_professional_chart(
+                            data,
+                            symbol,
+                            timeframe
+                        )
+
+                        st.plotly_chart(
+                            fig,
+                            use_container_width=True,
+                            config={
+                                "scrollZoom": True,
+                                "displaylogo": False,
+                                "responsive": True
+                            }
+                        )
+
+                        st.caption(
+                            "يمكنك التكبير والتحريك واستعراض بيانات الشموع."
+                        )
+
+                        brain = central_analysis(data)
+
+                        st.subheader("قراءة الشارت")
+
+                        show_brain(brain)
+
+                except Exception as error:
+                    st.error(
+                        f"خطأ في إنشاء الشارت: {error}"
+                    )
 
 
 # =====================================================
@@ -381,7 +486,11 @@ elif page == "البحث عن الأسهم":
         placeholder="مثال: COMI أو التجاري الدولي"
     )
 
-    results = search_stocks(query)
+    try:
+        results = search_stocks(query) or {}
+    except Exception as error:
+        results = {}
+        st.error(f"تعذر البحث: {error}")
 
     if results:
 
@@ -395,6 +504,7 @@ elif page == "البحث عن الأسهم":
         )
 
     else:
+
         symbol = None
         st.info("لا توجد نتائج في القائمة الحالية.")
 
@@ -433,9 +543,16 @@ elif page == "البحث عن الأسهم":
             else:
                 show_brain(brain)
 
-        if st.button("إضافة إلى المفضلة", key="search_add"):
-            add_favorite(symbol)
-            st.success("تمت الإضافة للمفضلة.")
+        if st.button(
+            "إضافة إلى المفضلة",
+            key="search_add"
+        ):
+
+            try:
+                add_favorite(symbol)
+                st.success("تمت الإضافة للمفضلة.")
+            except Exception as error:
+                st.error(f"تعذرت الإضافة: {error}")
 
     st.caption(
         "البحث المباشر يعتمد على دعم مزود البيانات للرمز."
@@ -469,6 +586,9 @@ elif page == "ماسح السوق":
 
                 results = scan_market(timeframe)
 
+                if results is None:
+                    results = []
+
                 st.session_state["scanner_results"] = results
 
             except Exception as error:
@@ -480,27 +600,40 @@ elif page == "ماسح السوق":
 
         if results:
 
-            df = pd.DataFrame(results)
-
-            st.dataframe(
-                df,
-                use_container_width=True,
-                hide_index=True
-            )
+            safe_dataframe(results)
 
             st.subheader("أفضل عشر نتائج")
 
             for item in results[:10]:
 
                 with st.expander(
-                    f'{item["الرمز"]} — القوة {item["القوة"]}/100'
+                    f'{item.get("الرمز", "—")} — القوة {item.get("القوة", 0)}/100'
                 ):
 
-                    st.write("الشركة:", item["الشركة"])
-                    st.write("الحالة:", item["الحالة"])
-                    st.write("RSI:", item["RSI"])
-                    st.write("السعر:", item["السعر"])
-                    st.write("السبب:", item["السبب"])
+                    st.write(
+                        "الشركة:",
+                        item.get("الشركة", "—")
+                    )
+
+                    st.write(
+                        "الحالة:",
+                        item.get("الحالة", "—")
+                    )
+
+                    st.write(
+                        "RSI:",
+                        item.get("RSI", "—")
+                    )
+
+                    st.write(
+                        "السعر:",
+                        item.get("السعر", "—")
+                    )
+
+                    st.write(
+                        "السبب:",
+                        item.get("السبب", "—")
+                    )
 
         else:
             st.info("لا توجد نتائج.")
@@ -516,7 +649,7 @@ elif page == "العقل المركزي":
 
     st.write(
         "يجمع نتائج الاتجاه والزخم والمؤشرات الفنية "
-        ويكشف التعارض بين الأدلة."
+        "ويكشف التعارض بين الأدلة."
     )
 
     symbol = stock_selector(
@@ -530,27 +663,33 @@ elif page == "العقل المركزي":
         key="brain_timeframe"
     )
 
-    if st.button("تشغيل العقل المركزي", type="primary"):
+    if st.button(
+        "تشغيل العقل المركزي",
+        type="primary"
+    ):
 
-        with st.spinner("جارٍ التحليل..."):
+        if symbol:
 
-            data, brain, error = get_analysis(
-                symbol,
-                timeframe
-            )
+            with st.spinner("جارٍ التحليل..."):
 
-        if error:
-            show_error(error)
+                data, brain, error = get_analysis(
+                    symbol,
+                    timeframe
+                )
 
-        else:
-            show_brain(brain)
+            if error:
+                show_error(error)
 
-            st.divider()
+            else:
 
-            st.caption(
-                "درجة القوة تعبر عن توافق الشروط الفنية، "
-                "وليست احتمالًا إحصائيًا لنجاح الصفقة."
-            )
+                show_brain(brain)
+
+                st.divider()
+
+                st.caption(
+                    "درجة القوة تعبر عن توافق الشروط الفنية، "
+                    "وليست احتمالًا إحصائيًا لنجاح الصفقة."
+                )
 
 
 # =====================================================
@@ -599,50 +738,65 @@ elif page == "التنبيهات":
         value=True
     )
 
-    if st.button("فحص شروط التنبيه", type="primary"):
+    if st.button(
+        "فحص شروط التنبيه",
+        type="primary"
+    ):
 
-        with st.spinner("جارٍ فحص السهم..."):
+        if symbol:
 
-            data, brain, error = get_analysis(
-                symbol,
-                timeframe
-            )
+            with st.spinner("جارٍ فحص السهم..."):
 
-        if error:
-            show_error(error)
+                data, brain, error = get_analysis(
+                    symbol,
+                    timeframe
+                )
 
-        else:
+            if error:
+                show_error(error)
 
-            alert = evaluate_alert(
-                symbol=symbol,
-                timeframe=timeframe,
-                analysis=brain,
-                min_score=min_score,
-                require_rsi=require_rsi,
-                require_macd=require_macd,
-                require_no_conflict=require_no_conflict
-            )
+            else:
 
-            st.session_state["current_alert"] = alert
+                try:
+
+                    alert = evaluate_alert(
+                        symbol=symbol,
+                        timeframe=timeframe,
+                        analysis=brain,
+                        min_score=min_score,
+                        require_rsi=require_rsi,
+                        require_macd=require_macd,
+                        require_no_conflict=require_no_conflict
+                    )
+
+                    st.session_state["current_alert"] = alert
+
+                except Exception as error:
+                    st.error(f"تعذر تقييم التنبيه: {error}")
 
     if "current_alert" in st.session_state:
 
         alert = st.session_state["current_alert"]
 
-        st.subheader(alert["level"])
+        st.subheader(alert.get("level", "نتيجة التنبيه"))
 
         st.metric(
             "قوة التحليل",
             f'{alert.get("score", 0)}/100'
         )
 
-        if alert["triggered"]:
+        if alert.get("triggered", False):
+
             st.success("اكتملت جميع الشروط.")
 
-        elif alert["level"] == "إشارة قوية قيد التحقق":
-            st.warning("القوة مناسبة لكن توجد شروط غير مكتملة.")
+        elif alert.get("level") == "إشارة قوية قيد التحقق":
+
+            st.warning(
+                "القوة مناسبة لكن توجد شروط غير مكتملة."
+            )
 
         else:
+
             st.info("الإشارة ما زالت تحت المراقبة.")
 
         for reason in alert.get("reasons", []):
@@ -653,31 +807,30 @@ elif page == "التنبيهات":
 
         if st.button("حفظ نتيجة التنبيه"):
 
-            alert["message"] = " | ".join(
-                alert.get("reasons", [])
-                + alert.get("conflicts", [])
-            )
+            try:
 
-            save_alert(alert)
+                alert["message"] = " | ".join(
+                    alert.get("reasons", [])
+                    + alert.get("conflicts", [])
+                )
 
-            st.success("تم حفظ النتيجة.")
+                save_alert(alert)
+
+                st.success("تم حفظ النتيجة.")
+
+            except Exception as error:
+                st.error(f"تعذر حفظ التنبيه: {error}")
 
     st.divider()
 
     st.subheader("سجل التنبيهات")
 
-    history = get_alerts()
+    try:
+        history = get_alerts() or []
+        safe_dataframe(history)
 
-    if history:
-
-        st.dataframe(
-            pd.DataFrame(history),
-            use_container_width=True,
-            hide_index=True
-        )
-
-    else:
-        st.info("لا توجد تنبيهات محفوظة.")
+    except Exception as error:
+        st.error(f"تعذر تحميل سجل التنبيهات: {error}")
 
 
 # =====================================================
@@ -688,7 +841,11 @@ elif page == "المفضلة":
 
     st.header("الأسهم المفضلة")
 
-    favorites = get_favorites()
+    try:
+        favorites = get_favorites() or []
+    except Exception as error:
+        favorites = []
+        st.error(f"تعذر تحميل المفضلة: {error}")
 
     if not favorites:
 
@@ -705,6 +862,7 @@ elif page == "المفضلة":
                 c1, c2 = st.columns([3, 1])
 
                 with c1:
+
                     st.write(
                         f"**{symbol}** — {get_name(symbol)}"
                     )
@@ -716,8 +874,12 @@ elif page == "المفضلة":
                         key=f"remove_{symbol}"
                     ):
 
-                        remove_favorite(symbol)
-                        st.rerun()
+                        try:
+                            remove_favorite(symbol)
+                            st.rerun()
+
+                        except Exception as error:
+                            st.error(f"تعذر الحذف: {error}")
 
 
 # =====================================================
@@ -776,7 +938,10 @@ elif page == "إدارة المخاطر":
         step=0.1
     )
 
-    if st.button("احسب خطة المخاطر", type="primary"):
+    if st.button(
+        "احسب خطة المخاطر",
+        type="primary"
+    ):
 
         try:
 
@@ -802,15 +967,37 @@ elif page == "إدارة المخاطر":
 
         c1, c2, c3 = st.columns(3)
 
-        c1.metric("عدد الأسهم", plan["shares"])
-        c2.metric("قيمة الصفقة", plan["position_value"])
-        c3.metric("الخسارة القصوى المحسوبة", plan["maximum_loss"])
+        c1.metric(
+            "عدد الأسهم",
+            plan["shares"]
+        )
+
+        c2.metric(
+            "قيمة الصفقة",
+            plan["position_value"]
+        )
+
+        c3.metric(
+            "الخسارة القصوى المحسوبة",
+            plan["maximum_loss"]
+        )
 
         c1, c2, c3 = st.columns(3)
 
-        c1.metric("وقف الخسارة", plan["stop_loss"])
-        c2.metric("الهدف الأول", plan["target_1"])
-        c3.metric("الهدف الثاني", plan["target_2"])
+        c1.metric(
+            "وقف الخسارة",
+            plan["stop_loss"]
+        )
+
+        c2.metric(
+            "الهدف الأول",
+            plan["target_1"]
+        )
+
+        c3.metric(
+            "الهدف الثاني",
+            plan["target_2"]
+        )
 
         st.write(
             "نسبة المخاطرة الفعلية:",
@@ -829,7 +1016,7 @@ elif page == "إدارة المخاطر":
 
         st.caption(
             "الحساب لا يشمل العمولات أو الانزلاق السعري "
-            ولا ينفذ أي صفقة."
+            "ولا ينفذ أي صفقة."
         )
 
     st.divider()
@@ -874,7 +1061,14 @@ elif page == "إدارة المخاطر":
             )
 
         except ValueError:
-            st.error("أدخل أرقامًا صحيحة، قيمة واحدة في كل سطر.")
+
+            st.error(
+                "أدخل أرقامًا صحيحة، قيمة واحدة في كل سطر."
+            )
+
+        except Exception as error:
+
+            st.error(f"تعذر حساب الانكشاف: {error}")
 
 
 # =====================================================
@@ -928,43 +1122,49 @@ elif page == "خطط التداول":
         "ملاحظات الخطة"
     )
 
-    if st.button("حفظ خطة التداول", type="primary"):
+    if st.button(
+        "حفظ خطة التداول",
+        type="primary"
+    ):
 
         if not symbol:
+
             st.error("أدخل رمز السهم.")
 
         elif entry <= 0:
+
             st.error("أدخل سعر دخول صحيحًا.")
 
         else:
 
-            save_trading_plan(
-                symbol=symbol,
-                entry_price=entry,
-                stop_loss=stop if stop > 0 else None,
-                target_1=target_1 if target_1 > 0 else None,
-                target_2=target_2 if target_2 > 0 else None,
-                notes=notes
-            )
+            try:
 
-            st.success("تم حفظ الخطة.")
+                save_trading_plan(
+                    symbol=symbol,
+                    entry_price=entry,
+                    stop_loss=stop if stop > 0 else None,
+                    target_1=target_1 if target_1 > 0 else None,
+                    target_2=target_2 if target_2 > 0 else None,
+                    notes=notes
+                )
+
+                st.success("تم حفظ الخطة.")
+
+            except Exception as error:
+                st.error(f"تعذر حفظ الخطة: {error}")
 
     st.divider()
 
     st.subheader("الخطط المحفوظة")
 
-    plans = get_trading_plans()
+    try:
 
-    if plans:
+        plans = get_trading_plans() or []
 
-        st.dataframe(
-            pd.DataFrame(plans),
-            use_container_width=True,
-            hide_index=True
-        )
+        safe_dataframe(plans)
 
-    else:
-        st.info("لا توجد خطط محفوظة.")
+    except Exception as error:
+        st.error(f"تعذر تحميل الخطط: {error}")
 
 
 # =====================================================
@@ -977,7 +1177,7 @@ elif page == "مختبر الاستراتيجيات":
 
     st.warning(
         "هذا إصدار أولي للاختبار التاريخي المبسط، "
-        وليس نظام ذكاء اصطناعي متعلمًا أو منفذًا للصفقات."
+        "وليس نظام ذكاء اصطناعي متعلمًا أو منفذًا للصفقات."
     )
 
     symbol = stock_selector(
@@ -991,92 +1191,116 @@ elif page == "مختبر الاستراتيجيات":
         key="lab_timeframe"
     )
 
-    if st.button("اختبار استراتيجية الاتجاه", type="primary"):
+    if st.button(
+        "اختبار استراتيجية الاتجاه",
+        type="primary"
+    ):
 
-        with st.spinner("جارٍ تحميل البيانات والاختبار..."):
+        if symbol:
 
-            data, error = get_data_cached(
-                symbol,
-                timeframe
-            )
+            with st.spinner(
+                "جارٍ تحميل البيانات والاختبار..."
+            ):
 
-        if error or data is None:
+                data, error = get_data_cached(
+                    symbol,
+                    timeframe
+                )
 
-            show_error(error)
+            if error or data is None:
 
-        elif len(data) < 60:
+                show_error(error)
 
-            st.warning("البيانات التاريخية غير كافية للاختبار.")
+            elif len(data) < 60:
 
-        else:
+                st.warning(
+                    "البيانات التاريخية غير كافية للاختبار."
+                )
 
-            test = data.copy()
+            else:
 
-            test["EMA20"] = test["Close"].ewm(
-                span=20,
-                adjust=False
-            ).mean()
+                try:
 
-            test["EMA50"] = test["Close"].ewm(
-                span=50,
-                adjust=False
-            ).mean()
+                    test = data.copy()
 
-            test["Signal"] = (
-                test["EMA20"] > test["EMA50"]
-            ).astype(int)
+                    test["EMA20"] = test["Close"].ewm(
+                        span=20,
+                        adjust=False
+                    ).mean()
 
-            test["Position"] = test["Signal"].shift(1).fillna(0)
+                    test["EMA50"] = test["Close"].ewm(
+                        span=50,
+                        adjust=False
+                    ).mean()
 
-            test["Market_Return"] = test["Close"].pct_change().fillna(0)
+                    test["Signal"] = (
+                        test["EMA20"] > test["EMA50"]
+                    ).astype(int)
 
-            test["Strategy_Return"] = (
-                test["Position"] * test["Market_Return"]
-            )
+                    test["Position"] = (
+                        test["Signal"].shift(1).fillna(0)
+                    )
 
-            test["Equity"] = (
-                1 + test["Strategy_Return"]
-            ).cumprod()
+                    test["Market_Return"] = (
+                        test["Close"].pct_change().fillna(0)
+                    )
 
-            total_return = (
-                test["Equity"].iloc[-1] - 1
-            ) * 100
+                    test["Strategy_Return"] = (
+                        test["Position"] * test["Market_Return"]
+                    )
 
-            buy_hold_return = (
-                test["Close"].iloc[-1]
-                / test["Close"].iloc[0] - 1
-            ) * 100
+                    test["Equity"] = (
+                        1 + test["Strategy_Return"]
+                    ).cumprod()
 
-            trades = (
-                test["Signal"].diff() == 1
-            ).sum()
+                    total_return = (
+                        test["Equity"].iloc[-1] - 1
+                    ) * 100
 
-            c1, c2, c3 = st.columns(3)
+                    buy_hold_return = (
+                        test["Close"].iloc[-1]
+                        / test["Close"].iloc[0] - 1
+                    ) * 100
 
-            c1.metric(
-                "عائد الاستراتيجية",
-                f"{total_return:.2f}%"
-            )
+                    trades = (
+                        test["Signal"].diff() == 1
+                    ).sum()
 
-            c2.metric(
-                "عائد الاحتفاظ بالسهم",
-                f"{buy_hold_return:.2f}%"
-            )
+                    c1, c2, c3 = st.columns(3)
 
-            c3.metric(
-                "عدد إشارات الدخول",
-                int(trades)
-            )
+                    c1.metric(
+                        "عائد الاستراتيجية",
+                        f"{total_return:.2f}%"
+                    )
 
-            st.subheader("منحنى رأس المال الافتراضي")
+                    c2.metric(
+                        "عائد الاحتفاظ بالسهم",
+                        f"{buy_hold_return:.2f}%"
+                    )
 
-            st.line_chart(test["Equity"])
+                    c3.metric(
+                        "عدد إشارات الدخول",
+                        int(trades)
+                    )
 
-            st.caption(
-                "الاختبار مبسط، ولا يشمل العمولات أو الانزلاق "
-                أو ضمان تنفيذ الصفقات بالسعر الظاهر. "
-                النتائج التاريخية لا تضمن نتائج مستقبلية."
-            )
+                    st.subheader(
+                        "منحنى رأس المال الافتراضي"
+                    )
+
+                    st.line_chart(test["Equity"])
+
+                    st.caption(
+                        "الاختبار مبسط، ولا يشمل العمولات أو "
+                        "الانزلاق السعري أو ضمان تنفيذ الصفقات "
+                        "بالسعر الظاهر. النتائج التاريخية لا "
+                        "تضمن نتائج مستقبلية."
+                    )
+
+                except Exception as error:
+
+                    st.error(
+                        f"حدث خطأ أثناء الاختبار: {error}"
+                    )
 
 
 # =====================================================
@@ -1132,5 +1356,5 @@ st.markdown(
     حين تتكلم الشمعة — التحليل أولًا، وإدارة المخاطر دائمًا
     </div>
     """,
-    unsafe_allow_html=True)
-
+    unsafe_allow_html=True
+)
