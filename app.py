@@ -105,7 +105,7 @@ def append_signal(row: dict) -> None:
     data.to_csv(SIGNALS_FILE, index=False)
 
 
-def classify_direction(pct: float, bull_cut: float = 60.0, bear_cut: float = 40.0) -> tuple[str, str, str, str]:
+def classify_direction(pct: float, bull_cut: float = 60.0, bear_cut: float = 40.0):
     if pct >= bull_cut:
         return "up", "▲", "#22c55e", "صاعد"
     if pct <= bear_cut:
@@ -170,7 +170,7 @@ def get_frame_candles(frame_name: str, base_5m: pd.DataFrame) -> pd.DataFrame:
     return resampled.tail(70).reset_index(drop=True)
 
 
-def evaluate_candles(candles: pd.DataFrame, weights: dict[str, float]) -> dict:
+def evaluate_candles(candles: pd.DataFrame, weights: dict) -> dict:
     close = candles["close"].astype(float)
     vol = candles["volume"].astype(float) if "volume" in candles.columns else pd.Series(np.ones(len(candles)))
     ema_fast = close.ewm(span=8, adjust=False).mean().iloc[-1]
@@ -220,7 +220,7 @@ def evaluate_candles(candles: pd.DataFrame, weights: dict[str, float]) -> dict:
 
 def propose_weight_update(
     history_df: pd.DataFrame,
-    current_weights: dict[str, float],
+    current_weights: dict,
     max_step: float = 0.05,
     min_samples: int = 20,
 ) -> dict:
@@ -252,7 +252,7 @@ def propose_weight_update(
     total = sum(raw.values())
     proposed = {k: round(v / total, 4) for k, v in raw.items()}
 
-    def hit_rate(frame: pd.DataFrame, w_map: dict[str, float]) -> float:
+    def hit_rate(frame: pd.DataFrame, w_map: dict) -> float:
         s = sum(frame[k] * w_map[k] for k in w_map)
         picked = frame[s >= 60]
         if picked.empty:
@@ -287,36 +287,11 @@ if "favorites" not in st.session_state:
 
 scale = st.session_state.table_scale
 
-st.markdown(
-    f"""
-<meta name="google" content="notranslate">
-<style>
-[data-testid="stSidebar"], [data-testid="collapsedControl"],
-header, footer, #MainMenu {{
-    display: none !important;
-}}
-.stApp {{
-    background: radial-gradient(circle at top, #0a1836 0%, #030712 75%);
-    color: #f8fafc;
-    direction: rtl;
-    unicode-bidi: plaintext;
-}}
-.block-container {{
-    padding: 0.55rem 0.65rem 4.9rem 0.65rem;
-    max-width: 1180px;
-}}
-.app-header {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    padding: 9px 14px;
-    border-radius: 14px;
-    background: linear-gradient(90deg, #07132b, #0d2247);
-    border: 1px solid #1e40af;
-    margin-bottom: 8px;
-}}
-.score-panel {{
-    background: linear-gradient(180deg, rgba(6, 40, 38, 0.90), rgba(7, 16, 36, 0.96));
-    border: 1.5px solid #22c55e;
-    border-radius: 16px;
-    padding: calc(12px * {scale}) calc(14px * {scale});
+css_parts = [
+    '<meta name="google" content="notranslate">',
+    "<style>",
+    '[data-testid="stSidebar"], [data-testid="collapsedControl"], header, footer, #MainMenu { display: none !important; }',
+    ".stApp { background: radial-gradient(circle at top, #0a1836 0%, #030712 75%); color: #f8fafc; direction: rtl; unicode-bidi: plaintext; }",
+    ".block-container { padding: 0.55rem 0.65rem 4.9rem 0.65rem; max-width: 1180px; }",
+    ".app-header { display: flex; justify-content: space-between; align-items: center; padding: 9px 14px; border-radius: 14px; background: linear-gradient(90deg, #07132b, #0d2247); border: 1px solid #1e40af; margin-bottom: 8px; }",
+    f".score-panel {{ background: linear-gradient(180deg, rgba(6, 40, 38, 0.90), rgba(7, 16, 36, 0.96)); border: 1.5px solid #22c55e; border-radius: 16px; padding: calc(12px * {scale}) calc(14px * {scale}); box-shadow: 0 0 18px rgba(34, 197, 94, 0.22); text-align: center; font-size: calc(0.92rem * {scale}); margin-top: 6px; }}",
