@@ -1,589 +1,255 @@
-
-# -*- coding: utf-8 -*-
 import streamlit as st
-import pandas as pd
-import numpy as np
-import yfinance as yf
 import plotly.graph_objects as go
-from datetime import datetime
-from pathlib import Path
-import json
 
-# ==========================================
-# إعدادات المنصة
-# ==========================================
 st.set_page_config(
     page_title="حين تتكلم الشمعة",
-    page_icon="🕯️",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
-BASE = Path(__file__).parent
-DATA = BASE / "platform_data.json"
+ALL_FRAMES = [
+    "1 دقيقة",
+    "5 دقائق",
+    "10 دقائق",
+    "15 دقيقة",
+    "30 دقيقة",
+    "ساعة",
+    "4 ساعات",
+    "اليومي",
+    "الأسبوعي",
+    "الشهري",
+]
 
-DEFAULT_STOCKS = {
-    "COMI": "البنك التجاري الدولي",
-    "TMGH": "مجموعة طلعت مصطفى",
-    "EFID": "إيديتا",
-    "FWRY": "فوري",
-    "HRHO": "إي إف جي",
-    "SWDY": "السويدي إليكتريك",
-    "ETEL": "المصرية للاتصالات",
-    "ESRS": "حديد عز",
-    "ABUK": "أبو قير للأسمدة",
-    "MFPC": "موبكو",
-    "SKPC": "سيدي كرير"
+# استبدل القيم التجريبية بناتج دوال التحليل الفعلية لكل فريم
+FRAME_DATA = {
+    "1 دقيقة": ("عرضي", 52, "side"),
+    "5 دقائق": ("هبوط", 28, "down"),
+    "10 دقائق": ("عرضي", 50, "side"),
+    "15 دقيقة": ("صعود خفيف", 61, "up"),
+    "30 دقيقة": ("صعود", 68, "up"),
+    "ساعة": ("صعود قوي", 92, "up"),
+    "4 ساعات": ("صعود قوي", 93, "up"),
+    "اليومي": ("صعود قوي", 92, "up"),
+    "الأسبوعي": ("صعود قوي", 94, "up"),
+    "الشهري": ("صعود قوي", 96, "up"),
 }
 
-# ==========================================
-# حفظ البيانات
-# ==========================================
-def load_data():
-    if DATA.exists():
-        try:
-            return json.loads(DATA.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {
-        "favorites": [],
-        "alerts": [],
-        "plans": []
-    }
+DIR_STYLE = {
+    "up": ("▲", "#22c55e"),
+    "down": ("▼", "#ef4444"),
+    "side": ("◄►", "#facc15"),
+}
 
-def save_data(data):
-    DATA.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2),
-        encoding="utf-8"
-    )
+if "page" not in st.session_state:
+    st.session_state.page = "الشارت"
+if "slots" not in st.session_state:
+    st.session_state.slots = ["5 دقائق", "10 دقائق", "15 دقيقة", "30 دقيقة"]
+if "active_frame" not in st.session_state:
+    st.session_state.active_frame = "5 دقائق"
 
-if "database" not in st.session_state:
-    st.session_state.database = load_data()
+with st.expander("التحكم في التكبير والفريمات الأربعة", expanded=False):
+    c1, c2 = st.columns(2)
+    with c1:
+        chart_height = st.slider("ارتفاع الشارت", min_value=240, max_value=720, value=360, step=20)
+    with c2:
+        table_scale = st.slider("تكبير الجدول والبطاقات", min_value=0.85, max_value=1.35, value=1.0, step=0.05)
 
-db = st.session_state.database
+    st.caption("اختر الفريم المعروض في كل خانة من الخانات الأربع:")
+    slot_cols = st.columns(4)
+    for i, col in enumerate(slot_cols):
+        with col:
+            st.session_state.slots[i] = st.selectbox(
+                f"خانة {i + 1}",
+                ALL_FRAMES,
+                index=ALL_FRAMES.index(st.session_state.slots[i]),
+                key=f"slot_select_{i}",
+            )
 
-# ==========================================
-# جلب بيانات السوق
-# ==========================================
-@st.cache_data(ttl=900, show_spinner=False)
-def get_market_data(symbol, period="2y", interval="1d"):
-    ticker = symbol.strip().upper()
-    if not ticker.endswith(".CA"):
-        ticker += ".CA"
+    if st.session_state.active_frame not in st.session_state.slots:
+        st.session_state.active_frame = st.session_state.slots[0]
 
-    df = yf.download(
-        ticker,
-        period=period,
-        interval=interval,
-        auto_adjust=True,
-        progress=False
-    )
-
-    if df is None or df.empty:
-        return pd.DataFrame()
-
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-
-    required = ["Open", "High", "Low", "Close", "Volume"]
-    if not all(c in df.columns for c in required):
-        return pd.DataFrame()
-
-    df = df[required].copy()
-    df = df.dropna(subset=["Close"])
-    return df
-
-# ==========================================
-# المؤشرات الفنية
-# ==========================================
-def calculate_indicators(df):
-    df = df.copy()
-
-    close = df["Close"]
-
-    delta = close.diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(alpha=1/14, adjust=False).mean()
-    avg_loss = loss.ewm(alpha=1/14, adjust=False).mean()
-
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-    df["RSI"] = 100 - (100 / (1 + rs))
-    df["RSI"] = df["RSI"].fillna(50)
-
-    df["EMA20"] = close.ewm(span=20, adjust=False).mean()
-    df["EMA50"] = close.ewm(span=50, adjust=False).mean()
-    df["EMA200"] = close.ewm(span=200, adjust=False).mean()
-
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-
-    df["MACD"] = ema12 - ema26
-    df["SIGNAL"] = df["MACD"].ewm(span=9, adjust=False).mean()
-
-    df["AVG_VOLUME"] = df["Volume"].rolling(20).mean()
-    df["VOLUME_RATIO"] = (
-        df["Volume"] / df["AVG_VOLUME"].replace(0, np.nan)
-    )
-
-    return df.dropna(subset=["EMA20", "EMA50"])
-
-# ==========================================
-# عقل الشمعة الاستباقي
-# ==========================================
-def analyze_market(df):
-    if df.empty or len(df) < 30:
-        return None
-
-    last = df.iloc[-1]
-    previous = df.iloc[-2]
-
-    score = 0
-    reasons = []
-
-    if last["Close"] > last["EMA20"]:
-        score += 1
-        reasons.append("السعر أعلى متوسط 20")
-
-    if last["EMA20"] > last["EMA50"]:
-        score += 1
-        reasons.append("متوسط 20 أعلى متوسط 50")
-
-    if last["RSI"] >= 60:
-        score += 1
-        reasons.append("الزخم إيجابي")
-    elif last["RSI"] < 50:
-        score -= 1
-        reasons.append("الزخم ضعيف")
-
-    if last["MACD"] > last["SIGNAL"]:
-        score += 1
-        reasons.append("تقاطع MACD إيجابي")
-    else:
-        score -= 1
-        reasons.append("MACD دون خط الإشارة")
-
-    if pd.notna(last["VOLUME_RATIO"]) and last["VOLUME_RATIO"] >= 2:
-        score += 1
-        reasons.append("حجم التداول ضعف المتوسط")
-
-    if score >= 3:
-        state = "اتجاه إيجابي"
-        color = "🟢"
-    elif score <= -2:
-        state = "اتجاه سلبي"
-        color = "🔴"
-    else:
-        state = "أدلة متعارضة أو اتجاه غير واضح"
-        color = "🟡"
-
-    return {
-        "score": score,
-        "state": state,
-        "color": color,
-        "reasons": reasons,
-        "price": float(last["Close"]),
-        "rsi": float(last["RSI"]),
-        "macd": float(last["MACD"]),
-        "volume_ratio": (
-            float(last["VOLUME_RATIO"])
-            if pd.notna(last["VOLUME_RATIO"]) else 0
-        ),
-        "ema20": float(last["EMA20"]),
-        "ema50": float(last["EMA50"])
-    }
-
-# ==========================================
-# الشارت الاحترافي
-# ==========================================
-def show_chart(df, symbol):
-    fig = go.Figure()
-
-    fig.add_trace(go.Candlestick(
-        x=df.index,
-        open=df["Open"],
-        high=df["High"],
-        low=df["Low"],
-        close=df["Close"],
-        name="الشموع"
-    ))
-
-    fig.add_trace(go.Scatter(
-        x=df.index,
-        y=df["EMA20"],
-        name="متوسط 20",
-        line=dict(width=1)
-    ))
-
-    fig.add_trace(go.Scatter(
-        x=df.index,
-        y=df["EMA50"],
-        name="متوسط 50",
-        line=dict(width=1)
-    ))
-
-    fig.update_layout(
-        title=f"الشارت الاحترافي — {symbol}",
-        template="plotly_dark",
-        height=600,
-        xaxis_rangeslider_visible=False,
-        hovermode="x unified"
-    )
-
-    st.plotly_chart(fig, use_container_width=True)
-
-# ==========================================
-# تصميم الواجهة
-# ==========================================
-st.markdown("""
+st.markdown(f"""
 <style>
-.stApp {
-    background: #0B132B;
-    color: white;
-}
-section[data-testid="stSidebar"] {
-    background: #1C2541;
-}
-div[data-testid="stMetric"] {
-    background: #1C2541;
-    padding: 15px;
+[data-testid="stSidebar"], [data-testid="collapsedControl"],
+header, footer, #MainMenu {{
+    display: none !important;
+}}
+.stApp {{
+    background: radial-gradient(circle at top, #0a1836 0%, #030712 75%);
+    color: #f8fafc;
+    direction: rtl;
+    unicode-bidi: plaintext;
+}}
+.block-container {{
+    padding: 0.6rem 0.65rem 4.8rem 0.65rem;
+    max-width: 1200px;
+}}
+.clean-header {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 14px;
+    border-radius: 14px;
+    background: linear-gradient(90deg, #07132b, #0d2247);
+    border: 1px solid #1e40af;
+    margin-bottom: 10px;
+}}
+.score-panel {{
+    background: linear-gradient(180deg, rgba(6, 40, 38, 0.9), rgba(7, 16, 36, 0.95));
+    border: 1.5px solid #22c55e;
+    border-radius: 16px;
+    padding: calc(12px * {table_scale}) calc(14px * {table_scale});
+    box-shadow: 0 0 18px rgba(34, 197, 94, 0.22);
+    text-align: center;
+    font-size: calc(0.9rem * {table_scale});
+}}
+.score-title {{ color: #4ade80; font-size: 1.35em; font-weight: 800; }}
+.score-num {{ color: #facc15; font-size: 1.85em; font-weight: 900; margin: 2px 0 8px 0; }}
+.metric-row {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: calc(6px * {table_scale}) 2px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+    font-size: 1em;
+}}
+.metric-row:last-child {{ border-bottom: none; }}
+.slots-grid {{
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 8px;
+}}
+.tf-card {{
+    background: #071126;
+    border: 1px solid #334155;
     border-radius: 12px;
-}
-h1, h2, h3, p, label {
-    text-align: right;
-}
+    padding: calc(8px * {table_scale}) 6px;
+    text-align: center;
+    font-size: calc(0.8rem * {table_scale});
+}}
+.tf-card.active {{
+    border: 2px solid #facc15;
+    box-shadow: 0 0 14px rgba(250, 204, 21, 0.35);
+}}
+.tf-bar {{
+    height: 4px;
+    border-radius: 99px;
+    background: #1e293b;
+    margin-top: 6px;
+    overflow: hidden;
+}}
+.tf-fill {{ height: 100%; border-radius: 99px; }}
+div[data-testid="stHorizontalBlock"]:has(.nav-anchor) {{
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    background: #060e20;
+    border-top: 1px solid #1e293b;
+    padding: 0.4rem 0.35rem;
+    z-index: 999;
+    gap: 0.25rem;
+}}
+.stButton > button {{
+    width: 100%;
+    min-height: 44px;
+    border-radius: 11px;
+    font-size: 0.84rem;
+    font-weight: 700;
+}}
 </style>
 """, unsafe_allow_html=True)
 
-st.markdown(
-    "<h1 style='text-align:center'>🕯️ حين تتكلم الشمعة</h1>",
-    unsafe_allow_html=True
-)
-st.caption("منصة تحليل ومراقبة السوق المصري — التحليل ليس توصية شراء أو بيع")
+st.markdown(f"""
+<div class="clean-header">
+  <span style="color:#facc15;font-weight:800;font-size:1rem;">حين تتكلم الشمعة</span>
+  <span style="border:1px solid #22c55e;border-radius:999px;padding:3px 10px;color:#4ade80;font-size:0.78rem;">
+    {st.session_state.active_frame}
+  </span>
+</div>
+""", unsafe_allow_html=True)
 
-# ==========================================
-# القائمة الرئيسية
-# ==========================================
-pages = [
-    "الرئيسية",
-    "رادار السوق",
-    "البحث عن الأسهم",
-    "الشارت الاحترافي",
-    "عقل الشمعة الاستباقي",
-    "التنبيهات",
-    "المفضلة",
-    "إدارة المخاطر",
-    "خطط التداول",
-    "مختبر الاستراتيجيات",
-    "الإعدادات"
-]
-
-page = st.sidebar.radio("أقسام المنصة", pages)
-
-# ==========================================
-# الرئيسية
-# ==========================================
-if page == "الرئيسية":
-    st.header("لوحة التحكم الرئيسية")
-
-    c1, c2, c3 = st.columns(3)
-    c1.metric("الأسهم المعرفة", len(DEFAULT_STOCKS))
-    c2.metric("المفضلة", len(db["favorites"]))
-    c3.metric("التنبيهات", len(db["alerts"]))
-
-    st.info(
-        "تبدأ المنصة بجمع بيانات الأسهم وتحليل الاتجاه والزخم "
-        "والسيولة، ثم تعرض الأدلة وأسباب النتيجة."
+if st.session_state.page == "الشارت":
+    # مرّر df الفعلي الخاص بالفريم النشط (time, open, high, low, close)
+    fig = go.Figure(data=[go.Candlestick(
+        x=df["time"],
+        open=df["open"],
+        high=df["high"],
+        low=df["low"],
+        close=df["close"],
+        increasing_line_color="#22c55e",
+        increasing_fillcolor="#16a34a",
+        decreasing_line_color="#ef4444",
+        decreasing_fillcolor="#dc2626",
+        showlegend=False,
+    )])
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor="#040a18",
+        plot_bgcolor="#040a18",
+        height=chart_height,
+        margin=dict(l=6, r=6, t=10, b=6),
+        dragmode="zoom",
+        xaxis_rangeslider_visible=False,
+        showlegend=False,
+        yaxis=dict(side="right", gridcolor="rgba(148,163,184,0.10)"),
+        xaxis=dict(gridcolor="rgba(148,163,184,0.06)"),
+    )
+    st.plotly_chart(
+        fig,
+        use_container_width=True,
+        config={"scrollZoom": True, "displayModeBar": True},
     )
 
-    st.subheader("أهم وظائف المنصة")
-    st.write(
-        "الرادار • البحث التفصيلي • الشارت • عقل الشمعة • "
-        "التنبيهات • إدارة المخاطر • خطط التداول • مختبر الاستراتيجيات"
+    metrics = [
+        ("قوة الاتجاه", 93, "up"),
+        ("السيولة", 88, "up"),
+        ("العرض والطلب", 50, "side"),
+        ("توافق الفريمات", 95, "up"),
+        ("الفرصة والمخاطرة", 16, "down"),
+    ]
+    rows_html = "".join(
+        f'<div class="metric-row"><span>{label}</span>'
+        f'<b style="color:{DIR_STYLE[d][1]};">{pct}% {DIR_STYLE[d][0]}</b></div>'
+        for label, pct, d in metrics
     )
+    st.markdown(f"""
+    <div class="score-panel">
+      <div class="score-title">صعود قوي</div>
+      <div class="score-num">92 <span style="font-size:0.55em;color:#e2e8f0;">/ 100</span></div>
+      {rows_html}
+    </div>
+    """, unsafe_allow_html=True)
 
-# ==========================================
-# رادار السوق
-# ==========================================
-elif page == "رادار السوق":
-    st.header("رادار البورصة المصرية")
-    st.caption("يعرض أفضل النتائج المتاحة من الأسهم المعرفة داخل النسخة الحالية.")
+    cards_html = ""
+    for frame in st.session_state.slots:
+        state, pct, d = FRAME_DATA[frame]
+        arrow, color = DIR_STYLE[d]
+        active_cls = "active" if frame == st.session_state.active_frame else ""
+        cards_html += (
+            f'<div class="tf-card {active_cls}">'
+            f'<div style="color:#cbd5e1;">{frame}</div>'
+            f'<div style="color:{color};font-weight:700;margin:2px 0;">{state}</div>'
+            f'<div style="color:{color};font-weight:800;">{pct}% {arrow}</div>'
+            f'<div class="tf-bar"><div class="tf-fill" style="width:{pct}%;background:{color};"></div></div>'
+            f'</div>'
+        )
+    st.markdown(f'<div class="slots-grid">{cards_html}</div>', unsafe_allow_html=True)
 
-    results = []
-
-    with st.spinner("جارٍ تحليل الأسهم..."):
-        for symbol, name in DEFAULT_STOCKS.items():
-            df = get_market_data(symbol)
-            if df.empty:
-                continue
-
-            df = calculate_indicators(df)
-            analysis = analyze_market(df)
-
-            if analysis:
-                results.append({
-                    "الرمز": symbol,
-                    "الشركة": name,
-                    "السعر": round(analysis["price"], 2),
-                    "الاتجاه": analysis["state"],
-                    "القوة": analysis["score"],
-                    "RSI": round(analysis["rsi"], 1)
-                })
-
-    if results:
-        radar = pd.DataFrame(results)
-        radar = radar.sort_values("القوة", ascending=False)
-        st.dataframe(radar.head(10), use_container_width=True)
-    else:
-        st.warning("لم تصل بيانات قابلة للتحليل. تحقق من مصدر البيانات أو الرمز.")
-
-# ==========================================
-# البحث عن الأسهم
-# ==========================================
-elif page == "البحث عن الأسهم":
-    st.header("البحث التفصيلي عن سهم")
-
-    symbol = st.text_input("أدخل رمز السهم", "COMI").upper().strip()
-
-    if st.button("تحليل السهم"):
-        df = get_market_data(symbol)
-
-        if df.empty:
-            st.error("لم يتم العثور على بيانات لهذا الرمز.")
-        else:
-            df = calculate_indicators(df)
-            result = analyze_market(df)
-
-            st.metric("السعر الأخير", round(result["price"], 2))
-            st.subheader(result["color"] + " " + result["state"])
-
-            a, b, c = st.columns(3)
-            a.metric("RSI", round(result["rsi"], 2))
-            b.metric("قوة الأدلة", result["score"])
-            c.metric("حجم التداول / المتوسط", round(result["volume_ratio"], 2))
-
-            st.write("أسباب التحليل:")
-            for reason in result["reasons"]:
-                st.write("• " + reason)
-
-            if symbol not in db["favorites"]:
-                if st.button("إضافة إلى المفضلة"):
-                    db["favorites"].append(symbol)
-                    save_data(db)
-                    st.success("تمت الإضافة.")
-
-# ==========================================
-# الشارت
-# ==========================================
-elif page == "الشارت الاحترافي":
-    st.header("الشارت الاحترافي")
-
-    symbol = st.text_input("رمز السهم", "COMI").upper().strip()
-    period = st.selectbox(
-        "الفترة",
-        ["6mo", "1y", "2y", "5y"],
-        index=2
-    )
-
-    if st.button("عرض الشارت"):
-        df = get_market_data(symbol, period=period)
-        if df.empty:
-            st.error("لا توجد بيانات.")
-        else:
-            df = calculate_indicators(df)
-            show_chart(df, symbol)
-
-# ==========================================
-# عقل الشمعة
-# ==========================================
-elif page == "عقل الشمعة الاستباقي":
-    st.header("عقل الشمعة الاستباقي")
-
-    symbol = st.text_input("رمز السهم للتحليل", "COMI").upper().strip()
-
-    if st.button("تشغيل العقل التحليلي"):
-        df = get_market_data(symbol)
-
-        if df.empty:
-            st.error("تعذر جلب البيانات.")
-        else:
-            df = calculate_indicators(df)
-            result = analyze_market(df)
-
-            st.subheader(result["color"] + " " + result["state"])
-            st.metric("درجة توافق الأدلة", result["score"])
-            st.write("الأدلة:")
-            for reason in result["reasons"]:
-                st.write("• " + reason)
-
-            st.warning(
-                "هذه نتيجة تحليل فني مبسطة، وليست تنبؤًا مضمونًا "
-                "ولا توصية استثمارية."
-            )
-
-# ==========================================
-# التنبيهات
-# ==========================================
-elif page == "التنبيهات":
-    st.header("إدارة التنبيهات")
-
-    symbol = st.text_input("رمز السهم", "COMI").upper().strip()
-    condition = st.selectbox(
-        "شرط التنبيه",
-        ["السعر أعلى من", "السعر أقل من", "RSI أعلى من", "RSI أقل من"]
-    )
-    value = st.number_input("القيمة المطلوبة", min_value=0.0, value=10.0)
-
-    if st.button("حفظ التنبيه"):
-        db["alerts"].append({
-            "symbol": symbol,
-            "condition": condition,
-            "value": value
-        })
-        save_data(db)
-        st.success("تم حفظ التنبيه.")
-
-    st.subheader("التنبيهات المحفوظة")
-    st.dataframe(pd.DataFrame(db["alerts"]), use_container_width=True)
-
-# ==========================================
-# المفضلة
-# ==========================================
-elif page == "المفضلة":
-    st.header("قائمة الأسهم المفضلة")
-
-    if db["favorites"]:
-        for symbol in db["favorites"]:
-            col1, col2 = st.columns([4, 1])
-            col1.write(symbol)
-            if col2.button("حذف", key="del_" + symbol):
-                db["favorites"].remove(symbol)
-                save_data(db)
+    pick_cols = st.columns(4)
+    for i, (col, frame) in enumerate(zip(pick_cols, st.session_state.slots)):
+        with col:
+            if st.button(f"فتح {frame}", key=f"open_slot_{i}"):
+                st.session_state.active_frame = frame
                 st.rerun()
-    else:
-        st.info("لم تتم إضافة أسهم بعد.")
 
-# ==========================================
-# إدارة المخاطر
-# ==========================================
-elif page == "إدارة المخاطر":
-    st.header("إدارة رأس المال والمخاطر")
-
-    capital = st.number_input(
-        "رأس المال بالجنيه",
-        min_value=0.0,
-        value=110000.0
-    )
-    risk = st.slider("نسبة المخاطرة من رأس المال %", 0.1, 5.0, 1.0)
-    entry = st.number_input("سعر الدخول", min_value=0.0, value=10.0)
-    stop_percent = st.number_input("وقف الخسارة %", value=2.0)
-    target_percent = st.number_input("الهدف الأول %", value=5.0)
-
-    if st.button("احسب خطة المخاطر"):
-        if entry <= 0 or stop_percent <= 0:
-            st.error("أدخل أسعارًا ونسبًا صحيحة.")
-        else:
-            risk_money = capital * risk / 100
-            stop_price = entry * (1 - stop_percent / 100)
-            target_price = entry * (1 + target_percent / 100)
-            quantity = int(risk_money / (entry - stop_price))
-
-            st.metric("المبلغ المعرض للمخاطرة", round(risk_money, 2))
-            st.metric("عدد الأسهم وفق حد المخاطرة", quantity)
-            st.metric("سعر وقف الخسارة", round(stop_price, 3))
-            st.metric("الهدف الأول", round(target_price, 3))
-
-# ==========================================
-# خطط التداول
-# ==========================================
-elif page == "خطط التداول":
-    st.header("خطط التداول")
-
-    symbol = st.text_input("رمز السهم", "COMI").upper().strip()
-    entry = st.number_input("الدخول", min_value=0.0, value=10.0)
-    stop = st.number_input("الإبطال / وقف الخسارة", min_value=0.0, value=9.8)
-    target1 = st.number_input("الهدف الأول", min_value=0.0, value=10.5)
-    target2 = st.number_input("الهدف الثاني", min_value=0.0, value=10.8)
-
-    if st.button("حفظ خطة التداول"):
-        db["plans"].append({
-            "symbol": symbol,
-            "entry": entry,
-            "stop": stop,
-            "target1": target1,
-            "target2": target2,
-            "date": datetime.now().strftime("%Y-%m-%d")
-        })
-        save_data(db)
-        st.success("تم حفظ الخطة.")
-
-    st.dataframe(pd.DataFrame(db["plans"]), use_container_width=True)
-
-# ==========================================
-# مختبر الاستراتيجيات
-# ==========================================
-elif page == "مختبر الاستراتيجيات":
-    st.header("مختبر الاستراتيجيات")
-
-    symbol = st.text_input("رمز السهم للاختبار", "COMI").upper().strip()
-
-    if st.button("اختبار استراتيجية المتوسطات"):
-        df = get_market_data(symbol, period="5y")
-
-        if df.empty or len(df) < 60:
-            st.error("البيانات غير كافية للاختبار.")
-        else:
-            df = calculate_indicators(df)
-            df["Signal"] = (
-                df["EMA20"] > df["EMA50"]
-            ).astype(int)
-
-            df["Market_Return"] = df["Close"].pct_change()
-            df["Strategy_Return"] = (
-                df["Signal"].shift(1) * df["Market_Return"]
-            )
-
-            df["Equity"] = (
-                1 + df["Strategy_Return"].fillna(0)
-            ).cumprod()
-
-            total_return = (df["Equity"].iloc[-1] - 1) * 100
-            st.metric("العائد النظري للاستراتيجية %", round(total_return, 2))
-
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(
-                x=df.index,
-                y=df["Equity"],
-                name="منحنى رأس المال"
-            ))
-            fig.update_layout(
-                template="plotly_dark",
-                height=400
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-            st.warning(
-                "اختبار تاريخي أولي لا يشمل العمولات أو الانزلاق السعري، "
-                "ولا يضمن نتائج مستقبلية."
-            )
-
-# ==========================================
-# الإعدادات
-# ==========================================
-elif page == "الإعدادات":
-    st.header("إعدادات المنصة")
-
-    st.write("اسم المنصة: حين تتكلم الشمعة")
-    st.write("السوق المستهدف: البورصة المصرية")
-    st.write("الواجهة: عربية")
-    st.write("مصدر البيانات الحالي: Yahoo Finance عبر yfinance")
-
-    if st.button("مسح ذاكرة التخزين المؤقت للبيانات"):
-        st.cache_data.clear()
-        st.success("تم مسح ذاكرة البيانات المؤقتة.")
-
-st.divider()
-st.caption(
-    "حين تتكلم الشمعة — أداة تحليل ومتابعة تعليمية. "
-    "النتائج ليست توصيات شراء أو بيع."
-)
+st.markdown('<div class="nav-anchor"></div>', unsafe_allow_html=True)
+nav_items = ["الرئيسية", "الرادار", "الشارت", "المفضلة", "المزيد"]
+cols = st.columns(len(nav_items))
+for col, label in zip(cols, nav_items):
+    with col:
+        btn_type = "primary" if st.session_state.page == label else "secondary"
+        if st.button(label, key=f"nav_{label}", type=btn_type):
+            st.session_state.page = label
+            st.rerun()
